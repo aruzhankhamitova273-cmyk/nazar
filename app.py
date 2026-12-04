@@ -91,13 +91,13 @@ def send_telegram_notification(title: str, body: str, clip_id: int = None):
 
 
 
-def send_telegram_photo(photo_bytes: bytes, caption: str):
+def send_telegram_photo(photo_bytes: bytes, caption: str, bot_token: str = "", chat_id: str = ""):
     """Скриншотты Telegram-ға multipart/form-data арқылы жібереді."""
     import urllib.request
     import uuid
 
-    bot_token = get_app_secret("QORGAU_TELEGRAM_BOT_TOKEN")
-    chat_id = get_app_secret("QORGAU_TELEGRAM_CHAT_ID")
+    bot_token = (bot_token or get_app_secret("QORGAU_TELEGRAM_BOT_TOKEN")).strip()
+    chat_id = (chat_id or get_app_secret("QORGAU_TELEGRAM_CHAT_ID")).strip()
     if not bot_token or not chat_id:
         return False, "Telegram Bot Token немесе Chat ID орнатылмаған."
 
@@ -137,24 +137,29 @@ def send_telegram_photo(photo_bytes: bytes, caption: str):
 _TELEGRAM_ALERT_QUEUE = queue.Queue(maxsize=3)
 _TELEGRAM_ALERT_RESULTS = queue.Queue(maxsize=10)
 
-def _telegram_alert_worker():
+def _telegram_alert_worker(alert_queue, result_queue):
+    """Әр Streamlit rerun үшін жеке кезек тұтынушысы; құпиялар worker-ге дайын беріледі."""
     while True:
-        photo_bytes, caption = _TELEGRAM_ALERT_QUEUE.get()
+        photo_bytes, caption, bot_token, chat_id = alert_queue.get()
         try:
-            ok, message = send_telegram_photo(photo_bytes, caption)
+            ok, message = send_telegram_photo(
+                photo_bytes, caption, bot_token=bot_token, chat_id=chat_id
+            )
             try:
-                _TELEGRAM_ALERT_RESULTS.put_nowait((ok, message))
+                result_queue.put_nowait((ok, message))
             except queue.Full:
                 pass
         finally:
-            _TELEGRAM_ALERT_QUEUE.task_done()
+            alert_queue.task_done()
 
-if not any(t.name == "qorgau-telegram-alerts" for t in threading.enumerate()):
-    threading.Thread(
-        target=_telegram_alert_worker,
-        name="qorgau-telegram-alerts",
-        daemon=True,
-    ).start()
+# Streamlit скрипті қайта орындалғанда жаңа queue жасалады.
+# Сондықтан жаңа queue үшін әр жолы өз worker ағынын іске қосамыз.
+threading.Thread(
+    target=_telegram_alert_worker,
+    args=(_TELEGRAM_ALERT_QUEUE, _TELEGRAM_ALERT_RESULTS),
+    name=f"qorgau-telegram-alerts-{id(_TELEGRAM_ALERT_QUEUE)}",
+    daemon=True,
+).start()
 
 
 def notify_new_clip(clip_id: int, clip_name: str, clip_path=None):
@@ -1007,6 +1012,13 @@ elif page == "Бейне мониторингі":
 
     with live_tab:
         st.subheader("🔴 LIVE камера — қозғалыс белсенділігін бақылау")
+        live_telegram_token = get_app_secret("QORGAU_TELEGRAM_BOT_TOKEN")
+        live_telegram_chat_id = get_app_secret("QORGAU_TELEGRAM_CHAT_ID")
+        if not live_telegram_token or not live_telegram_chat_id:
+            st.warning(
+                "LIVE Telegram ескертуі қосылмаған. Streamlit Cloud → App settings → Secrets "
+                "ішінде QORGAU_TELEGRAM_BOT_TOKEN және QORGAU_TELEGRAM_CHAT_ID енгізіңіз."
+            )
         live_threshold = st.slider(
             "Қозғалыс өзгерісінің сезімталдығы",
             min_value=5,
@@ -1049,7 +1061,7 @@ elif page == "Бейне мониторингі":
                             self.status = "Қозғалыс өзгерісі жоғары — мұғалім тексеруі ұсынылады"
                             color = (0, 165, 255)
 
-                            # Бір оқиғаға бір скриншот; қайталама хабарды шектеу (60 секунд).
+                            # Telegram-ға скриншот жіберу; бір минуттық қайталама хабар шектеуі.
                             now = time.time()
                             if now - self.last_alert_time >= 60:
                                 ok, encoded = cv2.imencode(
@@ -1062,7 +1074,12 @@ elif page == "Бейне мониторингі":
                                         "Бұл автоматты қорытынды емес — мұғалімнің тексеруіне арналған белгі."
                                     )
                                     try:
-                                        _TELEGRAM_ALERT_QUEUE.put_nowait((encoded.tobytes(), caption))
+                                        if not live_telegram_token or not live_telegram_chat_id:
+                                            raise RuntimeError("Telegram Secrets бапталмаған.")
+                                        _TELEGRAM_ALERT_QUEUE.put_nowait((
+                                            encoded.tobytes(), caption,
+                                            live_telegram_token, live_telegram_chat_id
+                                        ))
                                         self.last_alert_time = now
                                     except queue.Full:
                                         try:
