@@ -1,4 +1,4 @@
-# QORGAU AI — AI for Safe School
+# NAZAR — AI for Safe School
 
 Teacher-reviewed school safety demonstration prototype.
 

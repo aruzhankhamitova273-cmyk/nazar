@@ -13,6 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from analytics_utils import calculate_statistics
+from theme import apply_theme, page_header, top_nav, footer
 from demo_data import DEMO_ZONE_VALUES
 from visualization import render_zone_grid, render_zone_chart, render_demo_kpi
 from video_analysis import analyze_video_metadata
@@ -62,7 +63,7 @@ def send_telegram_notification(title: str, body: str, clip_id: int = None):
             "QORGAU_TELEGRAM_CHAT_ID айнымалыларын орнатыңыз."
         )
 
-    message_text = f"🛡️ {title}\n{body}"
+    message_text = f"{title}\n{body}"
     if clip_id is not None:
         message_text += f"\nТексеру ID: {clip_id}"
 
@@ -134,8 +135,8 @@ def send_telegram_photo(photo_bytes: bytes, caption: str, bot_token: str = "", c
         return False, f"Telegram скриншот жіберу қатесі: {error}"
 
 
-_TELEGRAM_ALERT_QUEUE = queue.Queue(maxsize=3)
-_TELEGRAM_ALERT_RESULTS = queue.Queue(maxsize=10)
+_TELEGRAM_ALERT_QUEUE = None
+_TELEGRAM_ALERT_RESULTS = None
 
 def _telegram_alert_worker(alert_queue, result_queue):
     """Әр Streamlit rerun үшін жеке кезек тұтынушысы; құпиялар worker-ге дайын беріледі."""
@@ -152,19 +153,24 @@ def _telegram_alert_worker(alert_queue, result_queue):
         finally:
             alert_queue.task_done()
 
-# Streamlit скрипті қайта орындалғанда жаңа queue жасалады.
-# Сондықтан жаңа queue үшін әр жолы өз worker ағынын іске қосамыз.
-threading.Thread(
-    target=_telegram_alert_worker,
-    args=(_TELEGRAM_ALERT_QUEUE, _TELEGRAM_ALERT_RESULTS),
-    name=f"qorgau-telegram-alerts-{id(_TELEGRAM_ALERT_QUEUE)}",
-    daemon=True,
-).start()
+@st.cache_resource(show_spinner=False)
+def _get_telegram_alert_system():
+    """Кезек пен worker ағыны бір рет қана жасалады (әр rerun сайын емес)."""
+    alert_queue = queue.Queue(maxsize=3)
+    result_queue = queue.Queue(maxsize=10)
+    threading.Thread(
+        target=_telegram_alert_worker,
+        args=(alert_queue, result_queue),
+        name="nazar-telegram-alerts",
+        daemon=True,
+    ).start()
+    return alert_queue, result_queue
+
 
 
 def notify_new_clip(clip_id: int, clip_name: str, clip_path=None):
     """Жаңа демо-клип туралы мәтін және клиптің кадр-скриншотын Telegram-ға жібереді."""
-    title = "QORGAU AI — жаңа үзінді"
+    title = "NAZAR — жаңа үзінді"
     body = f"«{Path(clip_name).stem[:45]}» тексеру клипі мұғалім қарауына дайын."
     text_ok, text_result = send_telegram_notification(title, body, clip_id)
 
@@ -193,7 +199,7 @@ def notify_new_clip(clip_id: int, clip_name: str, clip_path=None):
                 raise RuntimeError("Кадрды JPEG форматына айналдыру мүмкін болмады.")
             photo_ok, photo_result = send_telegram_photo(
                 encoded.tobytes(),
-                f"🛡️ QORGAU AI — тексеру клипінің кадры. ID: {clip_id}. "
+                f"NAZAR — тексеру клипінің кадры. ID: {clip_id}. "
                 "Бұл кадр автоматты қорытынды емес, мұғалімнің қарауына арналған."
             )
         except Exception as error:
@@ -202,13 +208,23 @@ def notify_new_clip(clip_id: int, clip_name: str, clip_path=None):
     return (text_ok and photo_ok), f"{text_result} {photo_result}"
 
 
+try:
+    from PIL import Image
+    _PAGE_ICON = Image.open(BASE_DIR / "assets" / "logo.png")
+except Exception:
+    _PAGE_ICON = "🛡️"
+
 st.set_page_config(
-    page_title="QORGAU AI",
-    page_icon="🛡️",
+    page_title="NAZAR",
+    page_icon=_PAGE_ICON,
     layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
 init_journal_database()
+
+# Telegram кезегі мен worker (set_page_config-тен кейін, бір рет)
+_TELEGRAM_ALERT_QUEUE, _TELEGRAM_ALERT_RESULTS = _get_telegram_alert_system()
 
 # LIVE камерадан Telegram-ға жіберу нәтижесін интерфейсте көрсету
 while not _TELEGRAM_ALERT_RESULTS.empty():
@@ -269,12 +285,7 @@ with sqlite3.connect(DB_PATH) as conn:
         )
     """)
 
-st.markdown("""
-<style>
-.stApp { background-color: #F3F6FB; }
-h1, h2, h3 { color: #17365D; }
-</style>
-""", unsafe_allow_html=True)
+apply_theme()
 
 
 def get_pedagog_reviews():
@@ -675,7 +686,7 @@ def analyze_demo_clip_with_vision_ai(video_path: Path):
     content = [{
         "type": "input_text",
         "text": (
-            "Сен мектеп қауіпсіздігіне арналған QORGAU AI жүйесінің демонстрациялық "
+            "Сен мектеп қауіпсіздігіне арналған NAZAR жүйесінің демонстрациялық "
             "видео талдаушысысың. Төмендегі кадрлар бір қысқа видеоүзіндіден алынған. "
             "Қазақ тілінде қарапайым мұғалімге арналған қысқа түсіндірме бер. "
             "Тек көзге анық көрінетін әрекеттерді сипатта: мысалы, зат лақтыруға, "
@@ -707,27 +718,19 @@ def analyze_demo_clip_with_vision_ai(video_path: Path):
 
 
 # -------------------- Sidebar --------------------
-with st.sidebar:
-    st.title("🛡️ QORGAU AI")
-    st.caption("AI FOR SAFE SCHOOL")
-    st.divider()
-    page = st.radio(
-        "Басқару мәзірі",
-        [
-            "Бейне мониторингі",
-            "Оқиғалар және есептер",
-            "Мұғалімге нұсқаулық",
-            "Жүйе туралы",
-        ],
-    )
-    st.divider()
-    st.success("Жүйе дайын")
-    st.caption("Prototype | Teacher-reviewed demo")
+NAV_PAGES = [
+    "Бейне мониторингі",
+    "Оқиғалар және есептер",
+    "Мұғалімге нұсқаулық",
+    "Жүйе туралы",
+]
+
+page = top_nav(NAV_PAGES, "Жүйе дайын")
 
 
 # -------------------- 1. Dashboard --------------------
 if page == "Басты бет":
-    st.title("🛡️ QORGAU AI")
+    st.title("NAZAR")
     st.subheader("Мектеп қауіпсіздігіне арналған педагогтің көмекші панелі")
     st.caption("Демонстрациялық орта | Барлық қорытындыны педагог өзі жасайды")
     st.divider()
@@ -792,10 +795,13 @@ if page == "Басты бет":
 
 # -------------------- 2. Video monitoring --------------------
 elif page == "Бейне мониторингі":
-    st.title("🛡️ QORGAU AI")
-    st.caption("Мұғалімге арналған ықшам бақылау және тексеру экраны")
+    page_header(
+        "01", "Бейне мониторингі",
+        "Мұғалімге арналған ықшам бақылау және тексеру экраны",
+        badge="Мұғалім тексереді",
+    )
 
-    with st.expander("✈️ Telegram хабарламасын баптау", expanded=False):
+    with st.expander("Telegram хабарламасын баптау", expanded=False):
         st.write(
             "Telegram-бот арқылы мұғалімге жаңа тексеру үзіндісі сақталғаны туралы хабар келеді. "
             "Бот токенін және жеке чат ID-ді Windows терминалында орнатыңыз."
@@ -819,9 +825,9 @@ elif page == "Бейне мониторингі":
             "Осы айнымалыларды Streamlit іске қосылатын сол CMD терезесінде орнатыңыз."
         )
 
-        if st.button("✈️ Telegram-ға тест хабарлама жіберу", key="test_qorgau_telegram"):
+        if st.button("Telegram-ға тест хабарлама жіберу", key="test_qorgau_telegram"):
             ok, result = send_telegram_notification(
-                "QORGAU AI — тест",
+                "NAZAR — тест",
                 "Telegram хабарлама арнасы жұмыс істеп тұр."
             )
             if ok:
@@ -829,14 +835,14 @@ elif page == "Бейне мониторингі":
             else:
                 st.error(result)
 
-        if st.button("🖼️ Telegram-ға тест скриншот жіберу", key="test_qorgau_telegram_photo"):
+        if st.button("Telegram-ға тест скриншот жіберу", key="test_qorgau_telegram_photo"):
             try:
                 import cv2
                 import numpy as np
                 test_image = np.zeros((360, 640, 3), dtype=np.uint8)
                 test_image[:] = (245, 248, 252)
                 cv2.putText(
-                    test_image, "QORGAU AI - TEST PHOTO", (35, 100),
+                    test_image, "NAZAR - TEST PHOTO", (35, 100),
                     cv2.FONT_HERSHEY_SIMPLEX, 1.0, (35, 75, 120), 2, cv2.LINE_AA
                 )
                 cv2.putText(
@@ -849,7 +855,7 @@ elif page == "Бейне мониторингі":
                 else:
                     sent, result = send_telegram_photo(
                         encoded.tobytes(),
-                        "QORGAU AI: тест скриншоты. Егер осы сурет келсе, Telegram photo арнасы жұмыс істейді."
+                        "NAZAR: тест скриншоты. Егер осы сурет келсе, Telegram photo арнасы жұмыс істейді."
                     )
                     if sent:
                         st.success(result)
@@ -858,7 +864,7 @@ elif page == "Бейне мониторингі":
             except Exception as error:
                 st.error(f"Тест скриншот қатесі: {error}")
 
-    demo_tab, live_tab = st.tabs(["🎞️ Демо-видео", "🔴 LIVE камера"])
+    demo_tab, live_tab = st.tabs(["Демо-видео", "LIVE камера"])
 
     with demo_tab:
         st.subheader("Демонстрациялық бейнені тексеру")
@@ -872,7 +878,7 @@ elif page == "Бейне мониторингі":
             st.video(video_file)
 
             if st.button(
-                "🔎 Бейнені талдау және тексеру үзінділерін дайындау",
+                "Бейнені талдау және тексеру үзінділерін дайындау",
                 type="primary",
                 key="auto_visual_analysis",
             ):
@@ -953,7 +959,7 @@ elif page == "Бейне мониторингі":
                                 key=consent_key,
                             )
                             if st.button(
-                                "✨ Видео мазмұнын AI арқылы талдау",
+                                "Видео мазмұнын AI арқылы талдау",
                                 key=f"ai_explain_{clip_id}",
                                 disabled=not demo_consent,
                             ):
@@ -1011,7 +1017,7 @@ elif page == "Бейне мониторингі":
                                     st.rerun()
 
     with live_tab:
-        st.subheader("🔴 LIVE камера — қозғалыс белсенділігін бақылау")
+        st.subheader("LIVE камера — қозғалыс белсенділігін бақылау")
         live_telegram_token = get_app_secret("QORGAU_TELEGRAM_BOT_TOKEN")
         live_telegram_chat_id = get_app_secret("QORGAU_TELEGRAM_CHAT_ID")
         if not live_telegram_token or not live_telegram_chat_id:
@@ -1069,7 +1075,7 @@ elif page == "Бейне мониторингі":
                                 )
                                 if ok:
                                     caption = (
-                                        "🛡️ QORGAU AI: мұғалім тексеруі ұсынылады.\\n"
+                                        "🛡️ NAZAR: мұғалім тексеруі ұсынылады.\\n"
                                         f"Қозғалыс өзгерісі: {self.motion_score:.1f}. "
                                         "Бұл автоматты қорытынды емес — мұғалімнің тексеруіне арналған белгі."
                                     )
@@ -1103,7 +1109,7 @@ elif page == "Бейне мониторингі":
                     cv2.rectangle(image, (10, 10), (min(width - 10, 720), 82), (20, 28, 42), -1)
                     cv2.putText(
                         image,
-                        f"QORGAU AI LIVE | Motion: {self.motion_score:.1f}",
+                        f"NAZAR LIVE | Motion: {self.motion_score:.1f}",
                         (22, 38),
                         cv2.FONT_HERSHEY_SIMPLEX,
                         0.62,
@@ -1127,7 +1133,14 @@ elif page == "Бейне мониторингі":
                 key="qorgau_live_motion_demo",
                 mode=WebRtcMode.SENDRECV,
                 video_processor_factory=QorgauLiveMotionProcessor,
-                media_stream_constraints={"video": True, "audio": False},
+                media_stream_constraints={
+                    "video": {
+                        "width": {"ideal": 640},
+                        "height": {"ideal": 480},
+                        "frameRate": {"ideal": 15, "max": 20},
+                    },
+                    "audio": False,
+                },
                 async_processing=True,
             )
         except ImportError:
@@ -1141,12 +1154,14 @@ elif page == "Бейне мониторингі":
 
 # -------------------- 3. Events and reports --------------------
 elif page == "Оқиғалар және есептер":
-    st.title("📋 Оқиғалар және есептер")
-    st.caption("Журнал, бейне есептері және педагог пікірлері бір жерде")
+    page_header(
+        "02", "Оқиғалар және есептер",
+        "Журнал, бейне есептері және педагог пікірлері бір жерде",
+    )
 
     event_tab, reports_tab = st.tabs([
-        "📚 Оқиғалар архиві",
-        "📊 Есептер",
+        "Оқиғалар архиві",
+        "Есептер",
     ])
 
     # Бірінші панельге оқиғалар журналы, бейне үзінділері және архив біріктірілді.
@@ -1159,7 +1174,7 @@ elif page == "Оқиғалар және есептер":
     motion_tab = reports_tab
 
     with clips_tab:
-        st.subheader("🎞️ Бейне үзінділерін сақтау және қарау")
+        st.subheader("Бейне үзінділерін сақтау және қарау")
         st.info(
             "Жүйе автоматты дайындаған немесе бұрыннан бар бейне үзінділерін осы жерден қарап, "
             "педагогтің пікірін және тексеру мәртебесін сақтауға болады. "
@@ -1173,7 +1188,7 @@ elif page == "Оқиғалар және есептер":
             key="persistent_clip_upload",
         )
 
-        if uploaded_clips and st.button("💾 Таңдалған клиптерді сақтау", key="save_uploaded_clips"):
+        if uploaded_clips and st.button("Таңдалған клиптерді сақтау", key="save_uploaded_clips"):
             saved_count = 0
             for uploaded_clip in uploaded_clips:
                 try:
@@ -1182,7 +1197,7 @@ elif page == "Оқиғалар және есептер":
                 except Exception as error:
                     st.error(f"{uploaded_clip.name}: {error}")
             if saved_count:
-                st.success(f"{saved_count} клип QORGAU AI жүйесіне сақталды.")
+                st.success(f"{saved_count} клип NAZAR жүйесіне сақталды.")
                 st.rerun()
 
         st.divider()
@@ -1243,7 +1258,7 @@ elif page == "Оқиғалар және есептер":
                     st.rerun()
 
             st.download_button(
-                "⬇️ Қажет болса, клипті жүктеу",
+                "Қажет болса, клипті жүктеу",
                 data=clip_path.read_bytes() if clip_path.exists() else b"",
                 file_name=selected_clip["clip_name"],
                 mime="video/mp4",
@@ -1252,7 +1267,7 @@ elif page == "Оқиғалар және есептер":
             )
 
             st.download_button(
-                "⬇️ Клиптер тізімін CSV жүктеу",
+                "Клиптер тізімін CSV жүктеу",
                 data=saved_clips.drop(columns=["clip_path"]).to_csv(index=False).encode("utf-8-sig"),
                 file_name="qorgau_clip_reviews.csv",
                 mime="text/csv",
@@ -1260,7 +1275,7 @@ elif page == "Оқиғалар және есептер":
             )
 
     with archive_tab:
-        st.subheader("📚 Тексерілген бейне үзінділерінің архиві")
+        st.subheader("Тексерілген бейне үзінділерінің архиві")
         st.caption(
             "Сақталған демо-клиптер, мұғалім пікірлері және тексеру мәртебелері "
             "осы жерде SQLite дерекқорында сақталады."
@@ -1334,7 +1349,7 @@ elif page == "Оқиғалар және есептер":
                                 if preview_error:
                                     st.caption(preview_error)
                             st.download_button(
-                                "⬇️ Архивтегі видеоны жүктеу",
+                                "Архивтегі видеоны жүктеу",
                                 data=archive_path.read_bytes(),
                                 file_name=archive_row["clip_name"],
                                 mime="video/mp4",
@@ -1360,7 +1375,7 @@ elif page == "Оқиғалар және есептер":
                                 value=archive_row["teacher_note"] or "",
                                 key=f"archive_note_{archive_id}",
                             )
-                            if st.form_submit_button("💾 Архивтегі пікірді сақтау"):
+                            if st.form_submit_button("Архивтегі пікірді сақтау"):
                                 update_saved_clip_review(
                                     archive_id, revised_note, revised_status
                                 )
@@ -1368,7 +1383,7 @@ elif page == "Оқиғалар және есептер":
                                 st.rerun()
 
             st.download_button(
-                "📄 Архив тізімін Excel/CSV үшін жүктеу (CSV)",
+                "Архив тізімін Excel/CSV үшін жүктеу (CSV)",
                 data=filtered_archive.drop(columns=["clip_path"]).to_csv(index=False).encode("utf-8-sig"),
                 file_name="qorgau_archive.csv",
                 mime="text/csv",
@@ -1376,7 +1391,7 @@ elif page == "Оқиғалар және есептер":
             )
 
     with event_tab:
-        st.subheader("➕ Жаңа журнал жазбасын енгізу")
+        st.subheader("Жаңа журнал жазбасын енгізу")
         with st.form("combined_event_form"):
             event_type = st.selectbox(
                 "Жазба санаты",
@@ -1431,14 +1446,14 @@ elif page == "Оқиғалар және есептер":
                         st.rerun()
 
             st.download_button(
-                "⬇️ Оқиғалар журналын CSV жүктеу",
+                "Оқиғалар журналын CSV жүктеу",
                 data=events.to_csv(index=False).encode("utf-8-sig"),
                 file_name="qorgau_events.csv",
                 mime="text/csv",
             )
 
     with auto_tab:
-        st.subheader("🧠 Автоматты визуал талдау нәтижелері")
+        st.subheader("Автоматты визуал талдау нәтижелері")
         st.info(
             "Бұл бөлім кадрлар арасындағы жалпы визуал өзгерістерден жасалған "
             "қарау аралықтарын көрсетеді. Нәтиже буллингті, ниетті немесе нақты "
@@ -1518,7 +1533,7 @@ elif page == "Оқиғалар және есептер":
                             st.video(selected_path.read_bytes(), format="video/mp4")
                             st.warning(preview_error)
                         st.download_button(
-                            "⬇️ Қажет болса, осы үзіндіні жүктеу",
+                            "Қажет болса, осы үзіндіні жүктеу",
                             data=selected_path.read_bytes(),
                             file_name=str(clip_row["clip_name"]),
                             mime="video/mp4",
@@ -1533,7 +1548,7 @@ elif page == "Оқиғалар және есептер":
 
 
     with ai_tab:
-        st.subheader("☁️ Бұлттық AI — талдау нәтижесін түсіндіру")
+        st.subheader("Бұлттық AI — талдау нәтижесін түсіндіру")
         st.info(
             "AI тек бейнеден алынған бейтарап техникалық көрсеткіштерді түсіндіреді. "
             "Бейне, кадрлар, оқушының аты-жөні және файл атауы бұлтқа жіберілмейді. "
@@ -1566,7 +1581,7 @@ elif page == "Оқиғалар және есептер":
                 "Жіберілмейтін деректер: бейне және оқушыларды анықтайтын мәліметтер."
             )
 
-            if st.button("✨ AI арқылы бейтарап түсіндірме алу", key="run_cloud_ai_explanation"):
+            if st.button("AI арқылы бейтарап түсіндірме алу", key="run_cloud_ai_explanation"):
                 try:
                     from openai import OpenAI
                     import os
@@ -1604,7 +1619,7 @@ elif page == "Оқиғалар және есептер":
                             response = client.responses.create(
                                 model=os.environ.get("OPENAI_MODEL", "gpt-5.5"),
                                 instructions=(
-                                    "Сен QORGAU AI жүйесіндегі педагогке арналған бейтарап "
+                                    "Сен NAZAR жүйесіндегі педагогке арналған бейтарап "
                                     "түсіндіру көмекшісісің. Тек берілген техникалық статистиканы "
                                     "түсіндір. Визуал өзгеріс адамның әрекетін, буллингті, зорлықты, "
                                     "кінәні, ниетті немесе қауіп деңгейін дәлелдемейтінін міндетті "
@@ -1689,7 +1704,7 @@ elif page == "Оқиғалар және есептер":
                             value = "Көрсетілмеген"
                         st.write(f"**{label_text}:** {value}")
             st.download_button(
-                "⬇️ Барлық бейне есептерін CSV жүктеу",
+                "Барлық бейне есептерін CSV жүктеу",
                 data=reports.to_csv(index=False).encode("utf-8-sig"),
                 file_name="qorgau_video_reports.csv",
                 mime="text/csv",
@@ -1713,7 +1728,7 @@ elif page == "Оқиғалар және есептер":
                 hide_index=True,
             )
             st.download_button(
-                "⬇️ Қозғалыс талдауларын CSV жүктеу",
+                "Қозғалыс талдауларын CSV жүктеу",
                 data=analyses.to_csv(index=False).encode("utf-8-sig"),
                 file_name="qorgau_analysis_history.csv",
                 mime="text/csv",
@@ -1721,8 +1736,11 @@ elif page == "Оқиғалар және есептер":
 
 # -------------------- 4. Analytics --------------------
 elif page == "Аналитика":
-    st.title("📊 Аналитика")
-    st.caption("Синтетикалық демонстрациялық аймақтық көрсеткіштер")
+    page_header(
+        "05", "Аналитика",
+        "Синтетикалық демонстрациялық аймақтық көрсеткіштер",
+        badge="Демо деректер",
+    )
     st.info(
         "Төмендегі мәндер интерфейсті көрсетуге арналған жасанды деректер. "
         "Олар нақты мектеп оқушылары немесе оқиғалар туралы ақпарат емес."
@@ -1740,21 +1758,21 @@ elif page == "Аналитика":
 
 # -------------------- Teacher guide --------------------
 elif page == "Мұғалімге нұсқаулық":
-    st.title("📘 Мұғалімге нұсқаулық")
-    st.caption(
-        "QORGAU AI ескертуін қарау, жағдайды қауіпсіз бағалау және "
-        "оқиғаны құжаттау бойынша қысқа әдістемелік көмек."
+    page_header(
+        "03", "Мұғалімге нұсқаулық",
+        "NAZAR ескертуін қарау, жағдайды қауіпсіз бағалау және "
+        "оқиғаны құжаттау бойынша қысқа әдістемелік көмек.",
     )
 
     st.info(
-        "QORGAU AI қозғалыс өзгерісін ғана белгілейді. Ескерту оқиғаның, "
+        "NAZAR қозғалыс өзгерісін ғана белгілейді. Ескерту оқиғаның, "
         "буллингтің немесе кінәнің дәлелі емес. Әр жағдайды мұғалім өзі тексереді."
     )
 
     guide_tab1, guide_tab2, guide_tab3 = st.tabs([
-        "🔔 Ескерту келгенде",
-        "🤝 Қақтығыс кезінде",
-        "📝 Оқиғадан кейін",
+        "Ескерту келгенде",
+        "Қақтығыс кезінде",
+        "Оқиғадан кейін",
     ])
 
     with guide_tab1:
@@ -1821,7 +1839,7 @@ elif page == "Мұғалімге нұсқаулық":
                 "- Куәгерлердің сөзін өз пікіріңізден бөлек белгілеңіз.\n"
                 "- Бейнежазбаны тек рұқсаты бар қызметкерлермен және мектеп тәртібіне сай бөлісіңіз."
             )
-        with st.expander("3. QORGAU AI архивіне пікір қалдыру"):
+        with st.expander("3. NAZAR архивіне пікір қалдыру"):
             st.markdown(
                 "1. «Оқиғалар және есептер» бөліміне өтіңіз.\n"
                 "2. «Оқиғалар архиві» панелінен тиісті үзіндіні таңдаңыз.\n"
@@ -1843,7 +1861,10 @@ elif page == "Мұғалімге нұсқаулық":
 
 
 elif page == "Жүйе туралы":
-    st.title("ℹ️ QORGAU AI")
+    page_header(
+        "", "NAZAR жүйесі туралы",
+        "Мектептегі қауіпсіз орта үшін педагогтің көмекші құралы",
+    )
     st.markdown("""
 ### Жобаның мақсаты
 Мектептегі қауіпсіз орта туралы педагогтің жұмысын ұйымдастыруға
@@ -1868,5 +1889,4 @@ elif page == "Жүйе туралы":
         "анықтамайды. Бейне бойынша қорытындыны педагог өзі жасайды."
     )
 
-st.divider()
-st.caption("QORGAU AI © 2026 | Teacher-reviewed demonstration prototype")
+footer("NAZAR © 2026 &nbsp;|&nbsp; Teacher-reviewed demonstration prototype")

@@ -8,25 +8,26 @@ def render_zone_grid(zone_values):
     st.subheader("🗺️ 3×3 аймақтық карта")
     st.caption("Синтетикалық демонстрациялық индекс")
 
-    for row in zone_values:
+    for r, row in enumerate(zone_values):
         columns = st.columns(3, gap="large")
 
         for index, value in enumerate(row):
             if value < 15:
-                indicator = "🟢"
-                level = "Шартты төмен индекс"
+                color, bg, level = "#1D5FB4", "", "Төмен · шартты индекс"
             elif value < 25:
-                indicator = "🟡"
-                level = "Шартты орташа индекс"
+                color, bg, level = "#B7791F", "", "Орташа · шартты индекс"
             else:
-                indicator = "🟠"
-                level = "Шартты жоғары индекс"
+                color, bg, level = "#B4452A", "", "Жоғары · шартты индекс"
 
             with columns[index]:
-                with st.container(border=True):
-                    st.markdown(f"### {indicator} Аймақ")
-                    st.metric("Демонстрациялық индекс", value)
-                    st.caption(level)
+                st.markdown(
+                    f'<div class="q-zone" style="--zc:{color};--zbg:{bg}">'
+                    f'<div class="q-zone-title">Аймақ {r * 3 + index + 1}</div>'
+                    f'<div class="q-zone-value">{value}</div>'
+                    f'<div class="q-zone-bar"><span style="width:{min(100, value / 40 * 100):.0f}%"></span></div>'
+                    f'<span class="q-zone-level">{level}</span></div>',
+                    unsafe_allow_html=True,
+                )
 
 
 def render_zone_chart(values):
@@ -46,7 +47,7 @@ def render_zone_chart(values):
         chart_data,
         x="Аймақ",
         y="Индекс",
-        color="#2878C8",
+        color="#1D5FB4",
         height=400
     )
 
