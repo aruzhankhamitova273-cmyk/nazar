@@ -135,8 +135,8 @@ def send_telegram_photo(photo_bytes: bytes, caption: str, bot_token: str = "", c
         return False, f"Telegram скриншот жіберу қатесі: {error}"
 
 
-_TELEGRAM_ALERT_QUEUE = None
-_TELEGRAM_ALERT_RESULTS = None
+_TELEGRAM_ALERT_QUEUE = queue.Queue(maxsize=3)
+_TELEGRAM_ALERT_RESULTS = queue.Queue(maxsize=10)
 
 def _telegram_alert_worker(alert_queue, result_queue):
     """Әр Streamlit rerun үшін жеке кезек тұтынушысы; құпиялар worker-ге дайын беріледі."""
@@ -153,19 +153,14 @@ def _telegram_alert_worker(alert_queue, result_queue):
         finally:
             alert_queue.task_done()
 
-@st.cache_resource(show_spinner=False)
-def _get_telegram_alert_system():
-    """Кезек пен worker ағыны бір рет қана жасалады (әр rerun сайын емес)."""
-    alert_queue = queue.Queue(maxsize=3)
-    result_queue = queue.Queue(maxsize=10)
-    threading.Thread(
-        target=_telegram_alert_worker,
-        args=(alert_queue, result_queue),
-        name="nazar-telegram-alerts",
-        daemon=True,
-    ).start()
-    return alert_queue, result_queue
-
+# Streamlit скрипті қайта орындалғанда жаңа queue жасалады.
+# Сондықтан жаңа queue үшін әр жолы өз worker ағынын іске қосамыз.
+threading.Thread(
+    target=_telegram_alert_worker,
+    args=(_TELEGRAM_ALERT_QUEUE, _TELEGRAM_ALERT_RESULTS),
+    name=f"qorgau-telegram-alerts-{id(_TELEGRAM_ALERT_QUEUE)}",
+    daemon=True,
+).start()
 
 
 def notify_new_clip(clip_id: int, clip_name: str, clip_path=None):
@@ -222,9 +217,6 @@ st.set_page_config(
 )
 
 init_journal_database()
-
-# Telegram кезегі мен worker (set_page_config-тен кейін, бір рет)
-_TELEGRAM_ALERT_QUEUE, _TELEGRAM_ALERT_RESULTS = _get_telegram_alert_system()
 
 # LIVE камерадан Telegram-ға жіберу нәтижесін интерфейсте көрсету
 while not _TELEGRAM_ALERT_RESULTS.empty():
@@ -801,30 +793,21 @@ elif page == "Бейне мониторингі":
         badge="Мұғалім тексереді",
     )
 
-    with st.expander("Telegram хабарламасын баптау", expanded=False):
+    with st.expander("Telegram хабарламасы туралы", expanded=False):
         st.write(
-            "Telegram-бот арқылы мұғалімге жаңа тексеру үзіндісі сақталғаны туралы хабар келеді. "
-            "Бот токенін және жеке чат ID-ді Windows терминалында орнатыңыз."
+            "Telegram-бот мұғалімге жаңа тексеру үзіндісі сақталғаны туралы "
+            "хабарлама жібереді."
         )
         token_ready = bool(get_app_secret("QORGAU_TELEGRAM_BOT_TOKEN"))
         chat_ready = bool(get_app_secret("QORGAU_TELEGRAM_CHAT_ID"))
         if token_ready and chat_ready:
-            st.success("Telegram баптаулары енгізілген.")
+            st.success("Telegram хабарламалары қосылған.")
         else:
-            st.warning("Telegram баптауы толық емес: Bot Token және Chat ID қажет.")
-
-        st.markdown("**Windows CMD мысалы** (мәндерді өз деректеріңізбен ауыстырыңыз):")
-        st.code(
-            'set "QORGAU_TELEGRAM_BOT_TOKEN=123456:ABC..."\n'
-            'set "QORGAU_TELEGRAM_CHAT_ID=123456789"\n'
-            'streamlit run app.py',
-            language="bat",
-        )
-        st.caption(
-            "Бот токенін ешкімге жібермеңіз және кодқа жазбаңыз. "
-            "Осы айнымалыларды Streamlit іске қосылатын сол CMD терезесінде орнатыңыз."
-        )
-
+            st.warning(
+                "Telegram хабарламалары әзірге бапталмаған. "
+                "Әкімші Streamlit Cloud → App settings → Secrets бөлімінде "
+                "бот деректерін енгізуі керек."
+            )
         if st.button("Telegram-ға тест хабарлама жіберу", key="test_qorgau_telegram"):
             ok, result = send_telegram_notification(
                 "NAZAR — тест",
@@ -1133,14 +1116,7 @@ elif page == "Бейне мониторингі":
                 key="qorgau_live_motion_demo",
                 mode=WebRtcMode.SENDRECV,
                 video_processor_factory=QorgauLiveMotionProcessor,
-                media_stream_constraints={
-                    "video": {
-                        "width": {"ideal": 640},
-                        "height": {"ideal": 480},
-                        "frameRate": {"ideal": 15, "max": 20},
-                    },
-                    "audio": False,
-                },
+                media_stream_constraints={"video": True, "audio": False},
                 async_processing=True,
             )
         except ImportError:
